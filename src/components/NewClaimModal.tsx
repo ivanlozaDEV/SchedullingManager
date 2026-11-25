@@ -12,7 +12,7 @@ import {
   Scale
 } from 'lucide-react';
 import { schedulingService } from '../lib/schedulingService';
-import { appSettingsService } from '../lib/appSettingsService';
+import { appSettingsService, formatPaRole } from '../lib/appSettingsService';
 import { 
   formatPhoneAsYouType, 
   isValidPhone, 
@@ -88,17 +88,8 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
   const [newInsuredAvailability, setNewInsuredAvailability] = useState('');
   const [newInsuredNotes, setNewInsuredNotes] = useState('');
 
-  // 2. PUBLIC ADJUSTER (PA) STATE
-  const [paMode, setPaMode] = useState<'search' | 'create'>('search');
-  const [paSearch, setPaSearch] = useState('');
-  const [selectedPa, setSelectedPa] = useState<PublicAdjuster | null>(null);
-  const [showPaDropdown, setShowPaDropdown] = useState(false);
-  const [newPaName, setNewPaName] = useState('');
-  const [newPaRole, setNewPaRole] = useState('adjuster');
-  const [newPaPhone, setNewPaPhone] = useState('');
-  const [newPaEmail, setNewPaEmail] = useState('');
-  const [newPaAvailability, setNewPaAvailability] = useState('');
-  const [newPaColor, setNewPaColor] = useState('#0284c7');
+  // 2. PUBLIC ADJUSTER (PA) STATE (Strict catalog dropdown to prevent duplicates)
+  const [selectedPaId, setSelectedPaId] = useState<string>('');
 
   // 3. CARRIER REP STATE
   const [carrierRepMode, setCarrierRepMode] = useState<'search' | 'create'>('search');
@@ -124,7 +115,6 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
 
   // Refs for closing dropdowns when clicking outside
   const insuredRef = useRef<HTMLDivElement>(null);
-  const paRef = useRef<HTMLDivElement>(null);
   const repRef = useRef<HTMLDivElement>(null);
   const extRef = useRef<HTMLDivElement>(null);
 
@@ -151,8 +141,7 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
       setInsuredMode('search');
       setSelectedInsured(claimToEdit.insured || null);
 
-      setPaMode('search');
-      setSelectedPa(claimToEdit.publicAdjuster || null);
+      setSelectedPaId(claimToEdit.publicAdjusterId || claimToEdit.publicAdjuster?.id || '');
 
       setCarrierRepMode('search');
       setSelectedCarrierRep(claimToEdit.carrierReps?.[0] || null);
@@ -173,8 +162,7 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
       setClaimNotes('');
       setInsuredMode('search');
       setSelectedInsured(null);
-      setPaMode('search');
-      setSelectedPa(null);
+      setSelectedPaId('');
       setCarrierRepMode('search');
       setSelectedCarrierRep(null);
       setExternalActorMode('search');
@@ -210,9 +198,8 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
           const matchInsured = insureds.find(i => i.id === claimToEdit.insuredId);
           if (matchInsured) setSelectedInsured(matchInsured);
         }
-        if (!claimToEdit.publicAdjuster && claimToEdit.publicAdjusterId) {
-          const matchPa = pas.find(p => p.id === claimToEdit.publicAdjusterId);
-          if (matchPa) setSelectedPa(matchPa);
+        if (claimToEdit.publicAdjusterId) {
+          setSelectedPaId(claimToEdit.publicAdjusterId);
         }
         if (claimToEdit.carrierReps?.[0]) {
           setSelectedCarrierRep(claimToEdit.carrierReps[0]);
@@ -235,9 +222,6 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
       if (insuredRef.current && !insuredRef.current.contains(target)) {
         setShowInsuredDropdown(false);
       }
-      if (paRef.current && !paRef.current.contains(target)) {
-        setShowPaDropdown(false);
-      }
       if (repRef.current && !repRef.current.contains(target)) {
         setShowRepDropdown(false);
       }
@@ -257,10 +241,11 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
     (i.phone && i.phone.includes(insuredSearch))
   );
 
-  const filteredPas = existingPas.filter(p => 
-    p.name.toLowerCase().includes(paSearch.toLowerCase()) ||
-    p.role.toLowerCase().includes(paSearch.toLowerCase())
-  );
+  const paOptions =
+    claimToEdit?.publicAdjuster && !existingPas.some(p => p.id === claimToEdit.publicAdjuster!.id)
+      ? [claimToEdit.publicAdjuster, ...existingPas]
+      : existingPas;
+  const selectedPa = paOptions.find(p => p.id === selectedPaId) || null;
 
   const filteredCarrierReps = existingCarrierReps.filter(r =>
     r.name.toLowerCase().includes(carrierRepSearch.toLowerCase()) ||
@@ -336,25 +321,8 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
         throw new Error('Please select an Insured client or create a new one');
       }
 
-      // 2. Resolve Public Adjuster ID
-      let finalPaId = selectedPa?.id;
-      if (paMode === 'create' && newPaName.trim()) {
-        if (newPaPhone.trim() && !isValidPhone(newPaPhone)) {
-          throw new Error('Please enter a valid 10-digit phone number for the Public Adjuster');
-        }
-        if (newPaEmail.trim() && !isValidEmail(newPaEmail)) {
-          throw new Error('Please enter a valid email address for the Public Adjuster');
-        }
-        const createdPa = await schedulingService.createPublicAdjuster({
-          name: newPaName.trim(),
-          role: newPaRole,
-          phone: newPaPhone.trim(),
-          email: newPaEmail.trim(),
-          generalAvailability: newPaAvailability.trim(),
-          colorCode: newPaColor,
-        });
-        finalPaId = createdPa.id;
-      }
+      // 2. Resolve Public Adjuster ID (strictly from existing catalog dropdown)
+      const finalPaId = selectedPaId || undefined;
 
       // 3. Resolve Carrier Rep ID
       let finalCarrierRepId = selectedCarrierRep?.id;
@@ -954,195 +922,62 @@ export function NewClaimModal({ isOpen, onClose, onClaimCreated, claimToEdit }: 
                   )}
                 </div>
 
-                {/* 2. PUBLIC ADJUSTER (ASSIGNED PA) */}
-                <div className="bg-slate-50/70 border border-slate-200 rounded-xl p-4 space-y-3" ref={paRef}>
+                {/* 2. PUBLIC ADJUSTER (ASSIGNED PA - STRICT DROPDOWN) */}
+                <div className="bg-slate-50/70 border border-slate-200 rounded-xl p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-bold text-maroon-800 uppercase tracking-wider flex items-center gap-2">
                       <Briefcase className="w-4 h-4 text-maroon-800" />
                       Assigned Public Adjuster (PA)
                     </h3>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => { setPaMode('search'); setSelectedPa(null); setPaSearch(''); }}
-                        className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
-                          paMode === 'search' 
-                            ? 'bg-maroon-800 text-white' 
-                            : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                        }`}
-                      >
-                        Search
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => { setPaMode('create'); setSelectedPa(null); }}
-                        className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
-                          paMode === 'create' 
-                            ? 'bg-maroon-800 text-white' 
-                            : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                        }`}
-                      >
-                        + New
-                      </button>
-                    </div>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/80 text-slate-600">
+                      Directory Dropdown
+                    </span>
                   </div>
 
-                  {paMode === 'search' && (
-                    <div>
-                      {selectedPa ? (
-                        <div className="p-2.5 bg-tealBrand-50 border border-tealBrand-200 rounded-lg flex items-center justify-between">
-                          <div className="min-w-0 pr-2">
-                            <div className="flex items-center gap-2">
-                              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: selectedPa.colorCode }} />
-                              <span className="text-xs font-bold text-slate-900 truncate">{selectedPa.name}</span>
-                              <span className="text-[10px] bg-tealBrand-200 text-tealBrand-800 px-1.5 py-0.2 rounded font-semibold capitalize">
-                                {selectedPa.role.replace('_', ' ')}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-slate-600 truncate mt-0.5">
-                              📞 {selectedPa.phone || 'No phone'} · ✉️ {selectedPa.email || 'No email'}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => { setSelectedPa(null); setPaSearch(''); }}
-                            className="text-xs text-red-600 hover:underline font-semibold shrink-0"
-                          >
-                            Change
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="relative">
-                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            placeholder="Type adjuster name to search..."
-                            value={paSearch}
-                            onFocus={() => setShowPaDropdown(true)}
-                            onChange={(e) => {
-                              setPaSearch(e.target.value);
-                              setShowPaDropdown(true);
-                            }}
-                            className="w-full bg-white border border-slate-300 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-maroon-800"
-                          />
+                  <div className="space-y-2.5">
+                    <select
+                      value={selectedPaId}
+                      onChange={(e) => setSelectedPaId(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:border-maroon-800 cursor-pointer"
+                    >
+                      <option value="">-- Select Public Adjuster (Unassigned) --</option>
+                      {paOptions.map((pa) => (
+                        <option key={pa.id} value={pa.id}>
+                          {pa.name} ({formatPaRole(pa.role)})
+                          {pa.email ? ` · ${pa.email}` : ''}
+                          {pa.isActive === false ? ' [Inactive]' : ''}
+                        </option>
+                      ))}
+                    </select>
 
-                          {/* Floating Dropdown: Only shown when searching */}
-                          {showPaDropdown && paSearch.trim().length > 0 && (
-                            <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl max-h-44 overflow-y-auto z-30 divide-y divide-slate-100">
-                              {filteredPas.length === 0 ? (
-                                <div className="p-2.5 text-center text-xs text-slate-500">
-                                  No public adjusters found.{' '}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setPaMode('create');
-                                      setNewPaName(paSearch);
-                                      setShowPaDropdown(false);
-                                    }}
-                                    className="text-tealBrand-700 font-bold hover:underline"
-                                  >
-                                    Add as new
-                                  </button>
-                                </div>
-                              ) : (
-                                filteredPas.map((pa) => (
-                                  <div
-                                    key={pa.id}
-                                    onClick={() => {
-                                      setSelectedPa(pa);
-                                      setShowPaDropdown(false);
-                                      setPaSearch('');
-                                    }}
-                                    className="p-2 hover:bg-slate-50 cursor-pointer flex items-center justify-between text-xs transition-colors"
-                                  >
-                                    <div className="flex items-center gap-2">
-                                      <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: pa.colorCode }} />
-                                      <strong className="text-slate-900">{pa.name}</strong>
-                                      <span className="text-slate-500 text-[11px] capitalize">({pa.role.replace('_', ' ')})</span>
-                                    </div>
-                                    <span className="text-[10px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded font-semibold">Select</span>
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {paMode === 'create' && (
-                    <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2.5">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Name *</label>
-                          <input
-                            type="text"
-                            placeholder="Adjuster name"
-                            value={newPaName}
-                            onChange={(e) => setNewPaName(e.target.value)}
-                            className="w-full bg-slate-50 border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 focus:border-maroon-800"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Role</label>
-                          <select
-                            value={newPaRole}
-                            onChange={(e) => setNewPaRole(e.target.value)}
-                            className="w-full bg-slate-50 border border-slate-300 rounded px-2 py-1.5 text-xs text-slate-900 focus:border-maroon-800"
-                          >
-                            <option value="adjuster">Public Adjuster</option>
-                            <option value="senior_adjuster">Senior Adjuster</option>
-                            <option value="director">Director</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Color Tag</label>
+                    {selectedPa && (
+                      <div className="p-2.5 bg-tealBrand-50 border border-tealBrand-200 rounded-lg flex items-center justify-between">
+                        <div className="min-w-0 pr-2">
                           <div className="flex items-center gap-2">
-                            <input
-                              type="color"
-                              value={newPaColor}
-                              onChange={(e) => setNewPaColor(e.target.value)}
-                              className="w-7 h-7 rounded border border-slate-300 cursor-pointer"
-                            />
-                            <span className="text-[11px] font-mono text-slate-600">{newPaColor}</span>
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: selectedPa.colorCode }} />
+                            <span className="text-xs font-bold text-slate-900 truncate">{selectedPa.name}</span>
+                            <span className="text-[10px] bg-tealBrand-200 text-tealBrand-800 px-1.5 py-0.2 rounded font-semibold">
+                              {formatPaRole(selectedPa.role)}
+                            </span>
                           </div>
+                          <p className="text-[11px] text-slate-600 truncate mt-0.5">
+                            📞 {selectedPa.phone || 'No phone'} · ✉️ {selectedPa.email || 'No email'}
+                          </p>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPaId('')}
+                          className="text-xs text-red-600 hover:underline font-semibold shrink-0"
+                        >
+                          Clear
+                        </button>
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Phone</label>
-                          <input
-                            type="text"
-                            placeholder="(305) 555-0123"
-                            value={newPaPhone}
-                            onChange={(e) => setNewPaPhone(formatPhoneAsYouType(e.target.value))}
-                            className="w-full bg-slate-50 border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 focus:border-maroon-800"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">Email</label>
-                          <input
-                            type="email"
-                            placeholder="adjuster@firm.com"
-                            value={newPaEmail}
-                            onChange={(e) => setNewPaEmail(e.target.value.toLowerCase().trim())}
-                            className="w-full bg-slate-50 border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 focus:border-maroon-800"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">General Availability</label>
-                        <input
-                          type="text"
-                          placeholder="e.g. Mon-Fri mornings, Miami-Dade area"
-                          value={newPaAvailability}
-                          onChange={(e) => setNewPaAvailability(e.target.value)}
-                          className="w-full bg-slate-50 border border-slate-300 rounded px-2.5 py-1.5 text-xs text-slate-900 focus:border-maroon-800"
-                        />
-                      </div>
-                    </div>
-                  )}
+                    )}
+
+                    <p className="text-[10px] text-slate-500">
+                      Para evitar duplicados, selecciona siempre un PA existente del listado. Para registrar un PA nuevo, agrégalo en <strong>Catalogs &amp; Actors</strong>.
+                    </p>
+                  </div>
                 </div>
 
                 {/* 3. CARRIER REPRESENTATIVE */}

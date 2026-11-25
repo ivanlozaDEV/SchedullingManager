@@ -1286,14 +1286,19 @@ export const schedulingService = {
   // 10. Crear Public Adjuster
   async createPublicAdjuster(pa: { name: string; phone?: string; email?: string; role?: string; generalAvailability?: string; colorCode?: string }) {
     if (!isSupabaseConfigured) throw new Error('Supabase is not configured');
+    const cleanName = pa.name.trim();
+    const cleanPhone = pa.phone?.trim() || null;
+    const cleanEmail = pa.email?.trim() || null;
+    const cleanAvailability = pa.generalAvailability?.trim() || null;
+
     const { data, error } = await supabase
       .from('public_adjusters')
       .insert({
-        name: pa.name,
-        phone: pa.phone,
-        email: pa.email,
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
         role: pa.role || 'adjuster',
-        general_availability: pa.generalAvailability,
+        general_availability: cleanAvailability,
         color_code: pa.colorCode || '#0284c7',
         is_active: true,
       })
@@ -1393,10 +1398,103 @@ export const schedulingService = {
   // 12.4 Eliminar Public Adjuster
   async deletePublicAdjuster(id: string) {
     if (!isSupabaseConfigured) throw new Error('Supabase is not configured');
-    // First unlink from any claims
+    // First unlink from any claims and events
     await supabase.from('claims').update({ public_adjuster_id: null }).eq('public_adjuster_id', id);
+    await supabase.from('events').update({ public_adjuster_id: null }).eq('public_adjuster_id', id);
     const { error } = await supabase.from('public_adjusters').delete().eq('id', id);
     if (error) throw error;
+  },
+
+  // 12.4b Unificar / Fusionar PA duplicado hacia un PA principal (reasigna claims, eventos, participantes y ausencias)
+  async mergePublicAdjusters(sourcePaId: string, targetPaId: string): Promise<{
+    claimsMoved: number;
+    eventsMoved: number;
+    participantsMoved: number;
+    unavailabilitiesMoved: number;
+  }> {
+    if (!isSupabaseConfigured) throw new Error('Supabase is not configured');
+    if (!sourcePaId || !targetPaId) throw new Error('Source and target Public Adjuster IDs are required');
+    if (sourcePaId === targetPaId) throw new Error('Cannot merge a Public Adjuster into itself');
+
+    // 1. Reassign claims
+    const { data: movedClaims, error: claimsErr } = await supabase
+      .from('claims')
+      .update({ public_adjuster_id: targetPaId })
+      .eq('public_adjuster_id', sourcePaId)
+      .select('id');
+    if (claimsErr) throw claimsErr;
+
+    // 2. Reassign events.public_adjuster_id
+    let eventsMoved = 0;
+    const { data: movedEvents, error: eventsErr } = await supabase
+      .from('events')
+      .update({ public_adjuster_id: targetPaId })
+      .eq('public_adjuster_id', sourcePaId)
+      .select('id');
+    if (eventsErr && !eventsErr.message?.includes('column')) {
+      throw eventsErr;
+    }
+    eventsMoved = movedEvents?.length || 0;
+
+    // 3. Reassign event_participants (avoid creating duplicate participant entries on the same event & role)
+    let participantsMoved = 0;
+    const { data: sourceParts, error: srcPartsErr } = await supabase
+      .from('event_participants')
+      .select('id, event_id, role_type')
+      .eq('public_adjuster_id', sourcePaId);
+    if (srcPartsErr) throw srcPartsErr;
+
+    if (sourceParts && sourceParts.length > 0) {
+      const eventIds = Array.from(new Set(sourceParts.map((p: any) => p.event_id)));
+      const { data: targetParts } = await supabase
+        .from('event_participants')
+        .select('event_id, role_type')
+        .eq('public_adjuster_id', targetPaId)
+        .in('event_id', eventIds);
+
+      const existingTargetKeys = new Set(
+        (targetParts || []).map((p: any) => `${p.event_id}__${p.role_type || 'actor'}`)
+      );
+
+      for (const part of sourceParts) {
+        const key = `${part.event_id}__${part.role_type || 'actor'}`;
+        if (existingTargetKeys.has(key)) {
+          await supabase.from('event_participants').delete().eq('id', part.id);
+        } else {
+          await supabase
+            .from('event_participants')
+            .update({ public_adjuster_id: targetPaId })
+            .eq('id', part.id);
+          existingTargetKeys.add(key);
+          participantsMoved++;
+        }
+      }
+    }
+
+    // 4. Reassign pa_unavailabilities
+    let unavailabilitiesMoved = 0;
+    const { data: movedAbsences, error: absErr } = await supabase
+      .from('pa_unavailabilities')
+      .update({ public_adjuster_id: targetPaId })
+      .eq('public_adjuster_id', sourcePaId)
+      .select('id');
+    if (!absErr) {
+      unavailabilitiesMoved = movedAbsences?.length || 0;
+    }
+
+    // 5. Delete the duplicate PA record
+    const { error: delErr } = await supabase
+      .from('public_adjusters')
+      .delete()
+      .eq('id', sourcePaId);
+    if (delErr) throw delErr;
+
+    return {
+      claimsMoved: movedClaims?.length || 0,
+      eventsMoved,
+      participantsMoved,
+      unavailabilitiesMoved,
+    };
   },
 
   // 12.5 Desvincular PA de un Claim

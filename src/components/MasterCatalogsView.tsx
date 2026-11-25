@@ -18,7 +18,9 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Award,
-  Palmtree
+  Palmtree,
+  GitMerge,
+  ArrowRight
 } from 'lucide-react';
 import { schedulingService } from '../lib/schedulingService';
 import { appSettingsService } from '../lib/appSettingsService';
@@ -72,6 +74,59 @@ const PRESET_COLORS = [
 ];
 
 
+const PA_FIRST_NAME_CANONICAL: Record<string, string> = {
+  pedro: 'peter', peter: 'peter', pete: 'peter',
+  jose: 'joseph', joseph: 'joseph', joe: 'joseph', joey: 'joseph', pepe: 'joseph',
+  juan: 'john', john: 'john', johnny: 'john', jon: 'john',
+  carlos: 'charles', charles: 'charles', charlie: 'charles',
+  miguel: 'michael', michael: 'michael', mike: 'michael',
+  roberto: 'robert', robert: 'robert', rob: 'robert', bob: 'robert',
+  ricardo: 'richard', richard: 'richard', rick: 'richard', rich: 'richard',
+  eduardo: 'edward', edward: 'edward', ed: 'edward', eddie: 'edward',
+  guillermo: 'william', william: 'william', will: 'william', bill: 'william',
+  jorge: 'george', george: 'george',
+  luis: 'louis', louis: 'louis',
+  francisco: 'frank', frank: 'frank',
+  enrique: 'henry', henry: 'henry',
+  alejandro: 'alexander', alexander: 'alexander', alex: 'alexander',
+  daniel: 'daniel', dan: 'daniel', danny: 'daniel',
+  christopher: 'christopher', cristobal: 'christopher', chris: 'christopher',
+  jacob: 'jacob', jacobo: 'jacob', jake: 'jacob', jakey: 'jacob',
+  joshua: 'joshua', josue: 'joshua', josh: 'joshua',
+  gregory: 'gregory', gregorio: 'gregory', greg: 'gregory',
+  david: 'david', dave: 'david',
+  andres: 'andrew', andrew: 'andrew', andy: 'andrew',
+  antonio: 'anthony', anthony: 'anthony', tony: 'anthony',
+  manuel: 'manuel', manny: 'manuel',
+  rafael: 'rafael', rafa: 'rafael', ralph: 'rafael',
+};
+
+function normalizePaNameForDup(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[.'’]/g, '')
+    .replace(/[-_]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getPaCanonicalFirst(name: string): string {
+  const first = normalizePaNameForDup(name).split(' ')[0] || '';
+  return PA_FIRST_NAME_CANONICAL[first] || first;
+}
+
+function getPaCanonicalScore(pa: PublicAdjuster): number {
+  let score = 0;
+  if (pa.isActive !== false) score += 1000;
+  if (pa.email?.trim()) score += 200;
+  if (pa.phone?.trim()) score += 100;
+  if (!/[,/&;+]/.test(pa.name)) score += 150;
+  if (normalizePaNameForDup(pa.name).split(' ').length >= 2) score += 80;
+  return score;
+}
+
 export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCatalogsViewProps) {
   // Navigation & Category State
   const [activeCategory, setActiveCategory] = useState<CatalogCategory>('pas');
@@ -98,6 +153,11 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
   const [paUnavailabilities, setPaUnavailabilities] = useState<PaUnavailability[]>([]);
   const [selectedPaForAbsence, setSelectedPaForAbsence] = useState<PublicAdjuster | null>(null);
   const [isAbsenceModalOpen, setIsAbsenceModalOpen] = useState(false);
+
+  // PA Merge / Deduplication Modal State
+  const [mergeSourcePa, setMergeSourcePa] = useState<PublicAdjuster | null>(null);
+  const [mergeTargetPaId, setMergeTargetPaId] = useState<string>('');
+  const [mergingPa, setMergingPa] = useState(false);
 
   // Modals & Editing State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -222,6 +282,21 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     return map;
   }, [claims]);
 
+  const paEventUsageMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    events.forEach(e => {
+      const ids = new Set<string>();
+      if (e.publicAdjusterId) ids.add(e.publicAdjusterId);
+      (e.participants || []).forEach(p => {
+        if (p.publicAdjusterId) ids.add(p.publicAdjusterId);
+      });
+      ids.forEach(id => {
+        map[id] = (map[id] || 0) + 1;
+      });
+    });
+    return map;
+  }, [events]);
+
   const insuredUsageMap = useMemo(() => {
     const map: Record<string, number> = {};
     claims.forEach(c => {
@@ -260,16 +335,47 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
   }, [externalActors]);
 
   // --------------------------------------------------------------------------
-  // DUPLICATE DETECTORS (Smart similarity & case inspection)
+  // DUPLICATE DETECTORS (Smart similarity, bilingual nickname & case inspection)
   // --------------------------------------------------------------------------
   const duplicatePas = useMemo(() => {
-    const map = new Map<string, number>();
+    const exactMap = new Map<string, number>();
+    const canonFirstMap = new Map<string, PublicAdjuster[]>();
+
     pas.forEach(p => {
-      const key = p.name.trim().toLowerCase();
-      map.set(key, (map.get(key) || 0) + 1);
+      const norm = normalizePaNameForDup(p.name);
+      exactMap.set(norm, (exactMap.get(norm) || 0) + 1);
+      const cf = getPaCanonicalFirst(p.name);
+      if (cf) {
+        const arr = canonFirstMap.get(cf) || [];
+        arr.push(p);
+        canonFirstMap.set(cf, arr);
+      }
     });
-    return pas.filter(p => (map.get(p.name.trim().toLowerCase()) || 0) > 1);
+
+    return pas.filter(p => {
+      const norm = normalizePaNameForDup(p.name);
+      if ((exactMap.get(norm) || 0) > 1) return true;
+      // Legacy multi-PA sync stubs (e.g. "Ivan, Peter" or "Chris / Joshua")
+      if (/[,/&;+]/.test(p.name)) return true;
+      // Same canonical first name (e.g. "Pedro Ramos", "Peter Ramos", "Peter")
+      const cf = getPaCanonicalFirst(p.name);
+      const sameFirst = canonFirstMap.get(cf) || [];
+      if (sameFirst.length > 1) {
+        // Flag if any member in the group is a single-word stub OR shares the same last name
+        const tokens = norm.split(' ').filter(Boolean);
+        const last = tokens.length >= 2 ? tokens[tokens.length - 1] : '';
+        return sameFirst.some(other => {
+          if (other.id === p.id) return false;
+          const otherTokens = normalizePaNameForDup(other.name).split(' ').filter(Boolean);
+          const otherLast = otherTokens.length >= 2 ? otherTokens[otherTokens.length - 1] : '';
+          return !last || !otherLast || last === otherLast || last.startsWith(otherLast) || otherLast.startsWith(last);
+        });
+      }
+      return false;
+    });
   }, [pas]);
+
+  const duplicatePaIdSet = useMemo(() => new Set(duplicatePas.map(p => p.id)), [duplicatePas]);
 
   const duplicateReps = useMemo(() => {
     const map = new Map<string, number>();
@@ -337,8 +443,7 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
   const filteredPas = useMemo(() => {
     let list = pas;
     if (filterDuplicatesOnly) {
-      const dupKeys = new Set(duplicatePas.map(p => p.name.trim().toLowerCase()));
-      list = list.filter(p => dupKeys.has(p.name.trim().toLowerCase()));
+      list = list.filter(p => duplicatePaIdSet.has(p.id));
     }
     if (!q) return list;
     return list.filter(p =>
@@ -347,7 +452,7 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
       (p.phone && p.phone.toLowerCase().includes(q)) ||
       (p.role && p.role.toLowerCase().includes(q))
     );
-  }, [pas, q, filterDuplicatesOnly, duplicatePas]);
+  }, [pas, q, filterDuplicatesOnly, duplicatePaIdSet]);
 
   const filteredReps = useMemo(() => {
     let list = carrierReps;
@@ -438,8 +543,23 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     if (!nameVal) return null;
 
     if (activeCategory === 'pas') {
-      const exists = pas.find(p => p.id !== editingItem?.id && p.name.trim().toLowerCase() === nameVal);
-      if (exists) return `Notice: A Public Adjuster with the name "${exists.name}" already exists.`;
+      const normInput = normalizePaNameForDup(nameVal);
+      const inputCanonFirst = getPaCanonicalFirst(nameVal);
+      const inputTokens = normInput.split(' ').filter(Boolean);
+      const inputLast = inputTokens.length >= 2 ? inputTokens[inputTokens.length - 1] : '';
+
+      const exists = pas.find(p => {
+        if (p.id === editingItem?.id) return false;
+        const pNorm = normalizePaNameForDup(p.name);
+        if (pNorm === normInput) return true;
+        if (getPaCanonicalFirst(p.name) === inputCanonFirst) {
+          const pTokens = pNorm.split(' ').filter(Boolean);
+          const pLast = pTokens.length >= 2 ? pTokens[pTokens.length - 1] : '';
+          if (!inputLast || !pLast || inputLast === pLast) return true;
+        }
+        return false;
+      });
+      if (exists) return `Notice: A very similar Public Adjuster "${exists.name}" already exists. Avoid creating duplicates.`;
       if (formData.email) {
         const emailExists = pas.find(p => p.id !== editingItem?.id && p.email?.trim().toLowerCase() === formData.email.trim().toLowerCase());
         if (emailExists) return `Notice: A Public Adjuster with the email "${formData.email}" already exists.`;
@@ -837,11 +957,16 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     }
   };
 
-  // Quick PA active toggle
+  // Quick PA active toggle (preserving all existing contact fields)
   const togglePaActive = async (pa: PublicAdjuster) => {
     try {
       await schedulingService.updatePublicAdjuster(pa.id, {
         name: pa.name,
+        phone: pa.phone || undefined,
+        email: pa.email || undefined,
+        role: pa.role,
+        generalAvailability: pa.generalAvailability || undefined,
+        colorCode: pa.colorCode,
         isActive: !pa.isActive,
       });
       triggerFeedback(`PA "${pa.name}" set to ${!pa.isActive ? 'Active' : 'Inactive'}.`);
@@ -849,6 +974,43 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
       await onDataRefresh();
     } catch (err: any) {
       alert(`Error toggling status: ${err.message || err}`);
+    }
+  };
+
+  // Open Merge / Unificar PA modal with smart canonical target pre-selection
+  const openMergePaModal = (sourcePa: PublicAdjuster) => {
+    setMergeSourcePa(sourcePa);
+    const others = pas.filter((p) => p.id !== sourcePa.id);
+    const sourceCanonFirst = getPaCanonicalFirst(sourcePa.name);
+    const candidates = others
+      .map((p) => {
+        const sameFirst = getPaCanonicalFirst(p.name) === sourceCanonFirst ? 500 : 0;
+        return { pa: p, rank: sameFirst + getPaCanonicalScore(p) };
+      })
+      .sort((a, b) => b.rank - a.rank);
+
+    setMergeTargetPaId(candidates[0]?.pa.id || '');
+  };
+
+  const handleConfirmMergePa = async () => {
+    if (!mergeSourcePa || !mergeTargetPaId) return;
+    const targetPa = pas.find((p) => p.id === mergeTargetPaId);
+    if (!targetPa) return;
+
+    setMergingPa(true);
+    try {
+      const res = await schedulingService.mergePublicAdjusters(mergeSourcePa.id, mergeTargetPaId);
+      setMergeSourcePa(null);
+      setMergeTargetPaId('');
+      triggerFeedback(
+        `PA "${mergeSourcePa.name}" unificado en "${targetPa.name}" (${res.claimsMoved} claims, ${res.eventsMoved} eventos, ${res.participantsMoved} participaciones y ${res.unavailabilitiesMoved} ausencias transferidas).`
+      );
+      await loadCatalogs();
+      await onDataRefresh();
+    } catch (err: any) {
+      alert(`Error merging Public Adjusters: ${err.message || err}`);
+    } finally {
+      setMergingPa(false);
     }
   };
 
@@ -1100,10 +1262,14 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredPas.map((pa) => {
             const usageCount = paUsageMap[pa.id] || 0;
+            const eventCount = paEventUsageMap[pa.id] || 0;
+            const isSuspectedDuplicate = duplicatePaIdSet.has(pa.id);
             return (
               <div
                 key={pa.id}
-                className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between"
+                className={`bg-white border rounded-xl p-4 shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between ${
+                  isSuspectedDuplicate ? 'border-amber-300 ring-1 ring-amber-200/70' : 'border-slate-200'
+                }`}
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
@@ -1113,9 +1279,16 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
                         style={{ backgroundColor: pa.colorCode || '#0284c7' }}
                       />
                       <div>
-                        <h4 className="text-sm font-bold text-slate-900 font-['Montserrat',sans-serif]">
-                          {pa.name}
-                        </h4>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h4 className="text-sm font-bold text-slate-900 font-['Montserrat',sans-serif]">
+                            {pa.name}
+                          </h4>
+                          {isSuspectedDuplicate && (
+                            <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                              Duplicate?
+                            </span>
+                          )}
+                        </div>
                         <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-tealBrand-700 bg-tealBrand-50 px-2 py-0.5 rounded-full border border-tealBrand-200/60 mt-0.5">
                           {pa.role === 'adjuster' ? 'Public Adjuster' : pa.role === 'senior_adjuster' ? 'Senior Adjuster' : pa.role === 'director' ? 'Managing Director' : pa.role}
                         </span>
@@ -1214,9 +1387,25 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
 
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
                   <span className="text-[11px] text-slate-500 font-medium">
-                    Assigned to <strong>{usageCount}</strong> claim{usageCount === 1 ? '' : 's'}
+                    <strong>{usageCount}</strong> claim{usageCount === 1 ? '' : 's'}
+                    {eventCount > 0 ? ` · ${eventCount} event${eventCount === 1 ? '' : 's'}` : ''}
                   </span>
                   <div className="flex items-center gap-1.5">
+                    {/* Merge / Consolidate Duplicate PA Button */}
+                    {pas.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => openMergePaModal(pa)}
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          isSuspectedDuplicate
+                            ? 'text-indigo-800 hover:text-white bg-indigo-50 hover:bg-indigo-700 border-indigo-300'
+                            : 'text-indigo-700 hover:text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 border-indigo-200'
+                        }`}
+                        title="Unificar / Fusionar este PA hacia otro PA existente"
+                      >
+                        <GitMerge className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     {/* Time Off / Absence Management Button */}
                     <button
                       type="button"
@@ -2366,6 +2555,11 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
                   This entry is currently associated with <strong>{itemToDelete.count}</strong> registered record(s) in the system.
                   Deleting it will keep historical data intact, but it will no longer be available in pickers.
                 </p>
+                {itemToDelete.type === 'pas' && (
+                  <p className="font-semibold text-amber-950 pt-1">
+                    💡 Consejo: Si este PA es un duplicado, usa el botón de <strong>Unificar (Merge)</strong> en vez de Eliminar para transferir sus claims y eventos al PA correcto.
+                  </p>
+                )}
               </div>
             ) : (
               <p className="text-xs text-slate-600 leading-relaxed">
@@ -2388,6 +2582,109 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
                 className="px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-xs transition-colors cursor-pointer"
               >
                 {loading ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* MODAL: MERGE / UNIFICAR DUPLICATE PUBLIC ADJUSTER */}
+      {/* ==================================================================== */}
+      {mergeSourcePa && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-indigo-100 text-indigo-700 rounded-xl shrink-0">
+                  <GitMerge className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 font-['Montserrat',sans-serif]">
+                    Unificar Public Adjuster Duplicado
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Reasigna todos los claims, eventos y ausencias hacia el PA principal y elimina el duplicado.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setMergeSourcePa(null); setMergeTargetPaId(''); }}
+                disabled={mergingPa}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Source PA Card */}
+            <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3.5 text-xs space-y-1">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-700 block">
+                PA Duplicado a Eliminar (Origen):
+              </span>
+              <div className="flex items-center justify-between gap-2">
+                <strong className="text-sm text-slate-900">{mergeSourcePa.name}</strong>
+                <span className="text-[11px] font-semibold text-rose-800 bg-rose-100 px-2 py-0.5 rounded-full">
+                  {paUsageMap[mergeSourcePa.id] || 0} claims · {paEventUsageMap[mergeSourcePa.id] || 0} eventos
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600">
+                {mergeSourcePa.email || 'Sin email'} · {mergeSourcePa.phone || 'Sin teléfono'}
+              </p>
+            </div>
+
+            <div className="flex justify-center text-indigo-600">
+              <ArrowRight className="w-5 h-5 rotate-90" />
+            </div>
+
+            {/* Target PA Selector */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider">
+                PA Principal que se Conservará (Destino) *
+              </label>
+              <select
+                value={mergeTargetPaId}
+                onChange={(e) => setMergeTargetPaId(e.target.value)}
+                disabled={mergingPa}
+                className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-indigo-700 cursor-pointer"
+              >
+                <option value="">-- Selecciona el PA correcto --</option>
+                {pas
+                  .filter((p) => p.id !== mergeSourcePa.id)
+                  .sort((a, b) => getPaCanonicalScore(b) - getPaCanonicalScore(a))
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({formatPaRole(p.role)})
+                      {p.email ? ` · ${p.email}` : ' · [Sin email]'}
+                      {p.isActive === false ? ' [Inactivo]' : ''}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-900">
+              <strong>Acción segura:</strong> Todos los claims, eventos, participantes y ausencias asociados a{' '}
+              <strong>{mergeSourcePa.name}</strong> se moverán automáticamente al PA seleccionado, y luego el registro duplicado será eliminado.
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => { setMergeSourcePa(null); setMergeTargetPaId(''); }}
+                disabled={mergingPa}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmMergePa}
+                disabled={mergingPa || !mergeTargetPaId}
+                className="px-4 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                <span>{mergingPa ? 'Unificando...' : 'Confirmar Unificación'}</span>
               </button>
             </div>
           </div>

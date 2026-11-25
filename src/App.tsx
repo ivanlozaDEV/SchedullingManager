@@ -622,7 +622,8 @@ export function App() {
       c.propertyAddress.toLowerCase().includes(q) ||
       (c.city && c.city.toLowerCase().includes(q)) ||
       (c.insured?.name && c.insured.name.toLowerCase().includes(q)) ||
-      (c.insured?.phone && c.insured.phone.includes(q))
+      (c.insured?.phone && c.insured.phone.includes(q)) ||
+      (c.publicAdjuster?.name && c.publicAdjuster.name.toLowerCase().includes(q))
     );
   });
 
@@ -2615,7 +2616,7 @@ export function App() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-xs">
                       {filteredClaims.map((claim) => {
-                        const assignedPa = pas.find(p => p.id === claim.publicAdjusterId);
+                        const assignedPa = pas.find(p => p.id === claim.publicAdjusterId) || claim.publicAdjuster;
                         const relatedEvents = events.filter(e => e.claimId === claim.id);
                         const hasEvents = relatedEvents.length > 0;
 
@@ -2775,7 +2776,7 @@ export function App() {
               /* ======================================================== */
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {filteredClaims.map((claim) => {
-                  const assignedPa = pas.find(p => p.id === claim.publicAdjusterId);
+                  const assignedPa = pas.find(p => p.id === claim.publicAdjusterId) || claim.publicAdjuster;
                   const relatedEvents = events.filter(e => e.claimId === claim.id);
                   const hasEvents = relatedEvents.length > 0;
                   const firstEvent = relatedEvents[0];

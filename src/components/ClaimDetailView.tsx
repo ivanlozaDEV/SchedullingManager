@@ -141,6 +141,11 @@ export function ClaimDetailView({
   const [directoryPas, setDirectoryPas] = useState<PublicAdjuster[]>(pas);
   const [, setDirectoryReps] = useState<CarrierRepresentative[]>([]);
   const [directoryExternals, setDirectoryExternals] = useState<ExternalActor[]>([]);
+  const [updatingClaimPa, setUpdatingClaimPa] = useState(false);
+
+  useEffect(() => {
+    if (pas.length > 0) setDirectoryPas(pas);
+  }, [pas]);
 
   // Participants Attending in-person (role_type: 'actor')
   const [attendInsured, setAttendInsured] = useState(true);
@@ -248,6 +253,7 @@ export function ClaimDetailView({
     zipCode: '',
     dateOfLoss: '',
     notes: '',
+    publicAdjusterId: '',
   });
   const [savingClaimInfo, setSavingClaimInfo] = useState(false);
   const [claimInfoError, setClaimInfoError] = useState<string | null>(null);
@@ -265,6 +271,7 @@ export function ClaimDetailView({
       zipCode: claim.zipCode || '',
       dateOfLoss: claim.dateOfLoss || '',
       notes: claim.notes || '',
+      publicAdjusterId: claim.publicAdjusterId || claim.publicAdjuster?.id || '',
     });
     setClaimInfoError(null);
     setEditingClaimInfo(true);
@@ -305,7 +312,7 @@ export function ClaimDetailView({
         zipCode: claimForm.zipCode.trim() || undefined,
         dateOfLoss: claimForm.dateOfLoss || undefined,
         notes: claimForm.notes.trim() || undefined,
-        publicAdjusterId: claim.publicAdjusterId,
+        publicAdjusterId: claimForm.publicAdjusterId || undefined,
         carrierRepId: claim.carrierReps?.[0]?.id,
         externalActorId: claim.externalActors?.[0]?.id,
       });
@@ -393,7 +400,36 @@ export function ClaimDetailView({
   const claimEvents = events.filter((e) => e.claimId === claim.id);
 
   // Assigned PA for the claim (default)
-  const assignedPa = pas.find((p) => p.id === claim.publicAdjusterId) || claim.publicAdjuster;
+  const assignedPa = directoryPas.find((p) => p.id === claim.publicAdjusterId)
+    || pas.find((p) => p.id === claim.publicAdjusterId)
+    || claim.publicAdjuster;
+  const activeClaimPas = (directoryPas.length > 0 ? directoryPas : pas).filter((p) => p.isActive !== false);
+  const claimPaDropdownOptions =
+    assignedPa && !activeClaimPas.some((p) => p.id === assignedPa.id)
+      ? [assignedPa, ...activeClaimPas]
+      : activeClaimPas;
+
+  const handleChangeClaimPa = async (newPaId: string) => {
+    if ((newPaId || '') === (claim.publicAdjusterId || '')) return;
+    setUpdatingClaimPa(true);
+    try {
+      if (newPaId) {
+        await schedulingService.linkPaToClaim(claim.id, newPaId);
+        const chosen = claimPaDropdownOptions.find((p) => p.id === newPaId);
+        toast.success('Public Adjuster actualizado', `Asignado al claim: ${chosen?.name || 'PA seleccionado'}`);
+      } else {
+        await schedulingService.unlinkPaFromClaim(claim.id);
+        toast.info('Public Adjuster desvinculado', 'El claim quedó sin PA asignado.');
+      }
+      await onClaimUpdated();
+    } catch (err: any) {
+      console.error('Error updating claim PA:', err);
+      toast.error('Error al actualizar PA', err.message || 'No se pudo asignar el Public Adjuster.');
+    } finally {
+      setUpdatingClaimPa(false);
+    }
+  };
+
   // Selected PA for the event being created/edited
   const selectedEventPa = pas.find((p) => p.id === eventPaId) || (claim.publicAdjusterId ? pas.find((p) => p.id === claim.publicAdjusterId) : null) || assignedPa;
 
@@ -555,6 +591,17 @@ export function ClaimDetailView({
     }
     if (quickPaForm.email?.trim() && !isValidEmail(quickPaForm.email)) {
       setQuickActorError('Please enter a valid email address');
+      return;
+    }
+    const normQuickName = quickPaForm.name.trim().toLowerCase().replace(/\s+/g, ' ');
+    const normQuickEmail = quickPaForm.email.trim().toLowerCase();
+    const existingDupPa = directoryPas.find(
+      (p) =>
+        p.name.trim().toLowerCase().replace(/\s+/g, ' ') === normQuickName ||
+        (normQuickEmail && p.email?.trim().toLowerCase() === normQuickEmail)
+    );
+    if (existingDupPa) {
+      setQuickActorError(`Ya existe un Public Adjuster registrado como "${existingDupPa.name}". Selecciónalo directamente del dropdown para evitar duplicados.`);
       return;
     }
     setQuickActorSaving(true);
@@ -932,15 +979,9 @@ export function ClaimDetailView({
             colorCode: actorForm.colorCode,
           });
         } else {
-          const created = await schedulingService.createPublicAdjuster({
-            name: actorForm.name.trim(),
-            phone: actorForm.phone.trim(),
-            email: actorForm.email.trim(),
-            role: actorForm.role,
-            generalAvailability: actorForm.generalAvailability.trim(),
-            colorCode: actorForm.colorCode,
-          });
-          await schedulingService.linkPaToClaim(claim.id, created.id);
+          setActorError('Selecciona un Public Adjuster existente desde el dropdown en el claim. Para registrar uno nuevo, utiliza Catalogs & Actors.');
+          setSavingActor(false);
+          return;
         }
       } else if (editingActor.type === 'carrierRep') {
         if (editingActor.data.id) {
@@ -1275,7 +1316,7 @@ export function ClaimDetailView({
           </div>
 
           {/* ACTOR 2: Assigned Public Adjuster */}
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2 shadow-xs">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3 shadow-xs">
             <div className="flex items-center justify-between border-b border-slate-100 pb-2">
               <h3 className="text-xs font-bold text-maroon-800 uppercase tracking-wider flex items-center gap-1.5">
                 <Briefcase className="w-3.5 h-3.5" />
@@ -1287,7 +1328,7 @@ export function ClaimDetailView({
                     type="button"
                     onClick={() => openEditActor({ type: 'pa', data: assignedPa })}
                     className="p-1 rounded text-slate-500 hover:text-maroon-800 hover:bg-slate-100 transition-colors"
-                    title="Edit PA Details"
+                    title="Edit PA contact profile"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
                   </button>
@@ -1308,6 +1349,28 @@ export function ClaimDetailView({
               )}
             </div>
 
+            {/* Strict PA Dropdown Selector (No free-text creation) */}
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                {assignedPa ? 'Change Assigned PA:' : 'Assign PA from Directory:'}
+              </label>
+              <select
+                value={claim.publicAdjusterId || ''}
+                disabled={updatingClaimPa}
+                onChange={(e) => handleChangeClaimPa(e.target.value)}
+                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-xs text-slate-900 font-medium focus:outline-none focus:border-maroon-800 disabled:opacity-60 cursor-pointer"
+              >
+                <option value="">-- Unassigned (Select Public Adjuster) --</option>
+                {claimPaDropdownOptions.map((pa) => (
+                  <option key={pa.id} value={pa.id}>
+                    {pa.name} ({formatPaRole(pa.role)})
+                    {pa.email ? ` · ${pa.email}` : ''}
+                    {pa.isActive === false ? ' [Inactive]' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {assignedPa ? (
               <div className="space-y-1.5 text-xs bg-slate-50 p-3 rounded-lg border border-slate-200">
                 <div className="flex items-center justify-between">
@@ -1318,7 +1381,7 @@ export function ClaimDetailView({
                     />
                     <div>
                       <strong className="text-slate-900">{assignedPa.name}</strong>
-                      <p className="text-[11px] text-slate-500 capitalize">{assignedPa.role.replace('_', ' ')}</p>
+                      <p className="text-[11px] text-slate-500">{formatPaRole(assignedPa.role)}</p>
                     </div>
                   </div>
                   {assignedPa.phone && (
@@ -1335,16 +1398,9 @@ export function ClaimDetailView({
                 )}
               </div>
             ) : (
-              <div className="flex items-center justify-between text-xs text-slate-400 italic">
-                <span>No public adjuster assigned yet.</span>
-                <button
-                  type="button"
-                  onClick={() => openEditActor({ type: 'pa', data: { id: '', name: '', phone: '', email: '', role: 'adjuster', generalAvailability: '', colorCode: '#0284c7', isActive: true } })}
-                  className="text-maroon-800 not-italic hover:underline font-semibold"
-                >
-                  + Assign
-                </button>
-              </div>
+              <p className="text-[11px] text-slate-400 italic">
+                No public adjuster assigned yet. Select an existing PA from the dropdown above.
+              </p>
             )}
           </div>
 
@@ -3052,6 +3108,24 @@ export function ClaimDetailView({
                     className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:border-maroon-800"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Assigned Public Adjuster (PA)</label>
+                <select
+                  value={claimForm.publicAdjusterId}
+                  onChange={(e) => setClaimForm({ ...claimForm, publicAdjusterId: e.target.value })}
+                  className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:border-maroon-800 font-medium cursor-pointer"
+                >
+                  <option value="">-- Unassigned (Select Public Adjuster) --</option>
+                  {claimPaDropdownOptions.map((pa) => (
+                    <option key={pa.id} value={pa.id}>
+                      {pa.name} ({formatPaRole(pa.role)})
+                      {pa.email ? ` · ${pa.email}` : ''}
+                      {pa.isActive === false ? ' [Inactive]' : ''}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
