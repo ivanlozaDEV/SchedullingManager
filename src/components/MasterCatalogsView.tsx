@@ -20,7 +20,10 @@ import {
   Award,
   Palmtree,
   GitMerge,
-  ArrowRight
+  ArrowRight,
+  ChevronDown,
+  FolderOpen,
+  ExternalLink
 } from 'lucide-react';
 import { schedulingService } from '../lib/schedulingService';
 import { appSettingsService } from '../lib/appSettingsService';
@@ -58,6 +61,7 @@ interface MasterCatalogsViewProps {
   claims: Claim[];
   events: CoordinationEvent[];
   onDataRefresh: () => Promise<unknown>;
+  onSelectClaim?: (claim: Claim) => void;
 }
 
 const PRESET_COLORS = [
@@ -127,7 +131,7 @@ function getPaCanonicalScore(pa: PublicAdjuster): number {
   return score;
 }
 
-export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCatalogsViewProps) {
+export function MasterCatalogsView({ claims, events, onDataRefresh, onSelectClaim }: MasterCatalogsViewProps) {
   // Navigation & Category State
   const [activeCategory, setActiveCategory] = useState<CatalogCategory>('pas');
   const [searchQuery, setSearchQuery] = useState('');
@@ -158,6 +162,12 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
   const [mergeSourcePa, setMergeSourcePa] = useState<PublicAdjuster | null>(null);
   const [mergeTargetPaId, setMergeTargetPaId] = useState<string>('');
   const [mergingPa, setMergingPa] = useState(false);
+
+  // Expanded Assigned Claims Dropdown State (per actor card)
+  const [expandedClaimsCards, setExpandedClaimsCards] = useState<Record<string, boolean>>({});
+  const toggleExpandClaims = (cardKey: string) => {
+    setExpandedClaimsCards((prev) => ({ ...prev, [cardKey]: !prev[cardKey] }));
+  };
 
   // Modals & Editing State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -272,15 +282,30 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     return map;
   }, [events]);
 
-  const paUsageMap = useMemo(() => {
-    const map: Record<string, number> = {};
+  const claimById = useMemo(() => {
+    const map = new Map<string, Claim>();
+    claims.forEach(c => map.set(c.id, c));
+    return map;
+  }, [claims]);
+
+  const paClaimsMap = useMemo(() => {
+    const map: Record<string, Claim[]> = {};
     claims.forEach(c => {
       if (c.publicAdjusterId) {
-        map[c.publicAdjusterId] = (map[c.publicAdjusterId] || 0) + 1;
+        if (!map[c.publicAdjusterId]) map[c.publicAdjusterId] = [];
+        map[c.publicAdjusterId].push(c);
       }
     });
     return map;
   }, [claims]);
+
+  const paUsageMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    Object.entries(paClaimsMap).forEach(([id, list]) => {
+      map[id] = list.length;
+    });
+    return map;
+  }, [paClaimsMap]);
 
   const paEventUsageMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -297,15 +322,70 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     return map;
   }, [events]);
 
-  const insuredUsageMap = useMemo(() => {
-    const map: Record<string, number> = {};
+  const carrierRepClaimsMap = useMemo(() => {
+    const map: Record<string, Map<string, Claim>> = {};
+    const addClaim = (repId: string, c: Claim) => {
+      if (!map[repId]) map[repId] = new Map<string, Claim>();
+      map[repId].set(c.id, c);
+    };
+    claims.forEach(c => {
+      (c.carrierReps || []).forEach(r => addClaim(r.id, c));
+    });
+    events.forEach(e => {
+      const linkedClaim = claimById.get(e.claimId);
+      if (!linkedClaim) return;
+      (e.participants || []).forEach(p => {
+        if (p.carrierRepId) addClaim(p.carrierRepId, linkedClaim);
+      });
+    });
+    const out: Record<string, Claim[]> = {};
+    Object.entries(map).forEach(([id, m]) => {
+      out[id] = Array.from(m.values());
+    });
+    return out;
+  }, [claims, events, claimById]);
+
+  const externalActorClaimsMap = useMemo(() => {
+    const map: Record<string, Map<string, Claim>> = {};
+    const addClaim = (actorId: string, c: Claim) => {
+      if (!map[actorId]) map[actorId] = new Map<string, Claim>();
+      map[actorId].set(c.id, c);
+    };
+    claims.forEach(c => {
+      (c.externalActors || []).forEach(a => addClaim(a.id, c));
+    });
+    events.forEach(e => {
+      const linkedClaim = claimById.get(e.claimId);
+      if (!linkedClaim) return;
+      (e.participants || []).forEach(p => {
+        if (p.externalActorId) addClaim(p.externalActorId, linkedClaim);
+      });
+    });
+    const out: Record<string, Claim[]> = {};
+    Object.entries(map).forEach(([id, m]) => {
+      out[id] = Array.from(m.values());
+    });
+    return out;
+  }, [claims, events, claimById]);
+
+  const insuredClaimsMap = useMemo(() => {
+    const map: Record<string, Claim[]> = {};
     claims.forEach(c => {
       if (c.insuredId) {
-        map[c.insuredId] = (map[c.insuredId] || 0) + 1;
+        if (!map[c.insuredId]) map[c.insuredId] = [];
+        map[c.insuredId].push(c);
       }
     });
     return map;
   }, [claims]);
+
+  const insuredUsageMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    Object.entries(insuredClaimsMap).forEach(([id, list]) => {
+      map[id] = list.length;
+    });
+    return map;
+  }, [insuredClaimsMap]);
 
   const paRoleUsageMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -879,9 +959,11 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     } else if (type === 'carrier_reps') {
       id = item.id;
       name = item.name;
+      count = (carrierRepClaimsMap[item.id] || []).length;
     } else if (type === 'external_actors') {
       id = item.id;
       name = item.name;
+      count = (externalActorClaimsMap[item.id] || []).length;
     } else if (type === 'carriers') {
       name = item;
       count = carrierUsageMap[item.trim().toLowerCase()] || 0;
@@ -1012,6 +1094,102 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
     } finally {
       setMergingPa(false);
     }
+  };
+
+  // Reusable collapsible dropdown showing assigned claims on actor cards
+  const renderAssignedClaimsDropdown = (
+    cardKey: string,
+    assignedClaims: Claim[],
+    hideInsuredName = false
+  ) => {
+    if (assignedClaims.length === 0) return null;
+    const isExpanded = Boolean(expandedClaimsCards[cardKey]);
+
+    return (
+      <div className="mt-3 pt-2.5 border-t border-slate-100">
+        <button
+          type="button"
+          onClick={() => toggleExpandClaims(cardKey)}
+          aria-expanded={isExpanded}
+          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-all cursor-pointer ${
+            isExpanded
+              ? 'bg-tealBrand-50 border-tealBrand-300 text-tealBrand-900 shadow-2xs'
+              : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+          }`}
+        >
+          <span className="flex items-center gap-1.5">
+            <FolderOpen className="w-3.5 h-3.5 text-maroon-800 shrink-0" />
+            <span>
+              Ver claims asignados ({assignedClaims.length})
+            </span>
+          </span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-200 shrink-0 ${
+              isExpanded ? 'rotate-180 text-tealBrand-700' : ''
+            }`}
+          />
+        </button>
+
+        {isExpanded && (
+          <div className="mt-2 bg-slate-50/90 border border-slate-200 rounded-xl divide-y divide-slate-200/70 max-h-52 overflow-y-auto shadow-inner">
+            {assignedClaims.map((c) => {
+              const statusBadge =
+                c.status === 'Open'
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : c.status === 'Appraisal'
+                  ? 'bg-amber-100 text-amber-800'
+                  : c.status === 'Settled'
+                  ? 'bg-tealBrand-100 text-tealBrand-800'
+                  : 'bg-slate-200 text-slate-700';
+
+              const Wrapper = onSelectClaim ? 'button' : 'div';
+              return (
+                <Wrapper
+                  key={c.id}
+                  {...(onSelectClaim
+                    ? {
+                        type: 'button' as const,
+                        onClick: () => onSelectClaim(c),
+                        title: `Abrir claim ${c.claimNumber}`,
+                      }
+                    : {})}
+                  className={`w-full text-left px-2.5 py-2 transition-colors block ${
+                    onSelectClaim ? 'hover:bg-white cursor-pointer group' : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-[11px] text-maroon-800 group-hover:underline truncate">
+                      {c.claimNumber}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full uppercase ${statusBadge}`}>
+                        {c.status || 'Open'}
+                      </span>
+                      {onSelectClaim && (
+                        <ExternalLink className="w-3 h-3 text-slate-400 group-hover:text-maroon-800 transition-colors" />
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-700 font-medium truncate mt-0.5">
+                    {!hideInsuredName && c.insured?.name ? `${c.insured.name} · ` : ''}
+                    <span className="text-slate-600">{c.carrier}</span>
+                    {hideInsuredName && c.typeOfLoss ? ` · ${c.typeOfLoss}` : ''}
+                  </div>
+                  {(c.propertyAddress || c.city) && (
+                    <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                      {c.propertyAddress}
+                      {c.city && !c.propertyAddress?.toLowerCase().includes(c.city.toLowerCase())
+                        ? `, ${c.city}`
+                        : ''}
+                    </div>
+                  )}
+                </Wrapper>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -1259,9 +1437,10 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
       {/* CATEGORY 1: PUBLIC ADJUSTERS (PAs) */}
       {/* ==================================================================== */}
       {activeCategory === 'pas' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
           {filteredPas.map((pa) => {
-            const usageCount = paUsageMap[pa.id] || 0;
+            const assignedClaims = paClaimsMap[pa.id] || [];
+            const usageCount = assignedClaims.length;
             const eventCount = paEventUsageMap[pa.id] || 0;
             const isSuspectedDuplicate = duplicatePaIdSet.has(pa.id);
             return (
@@ -1383,6 +1562,8 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
                       return null;
                     })()}
                   </div>
+
+                  {renderAssignedClaimsDropdown(`pa_${pa.id}`, assignedClaims)}
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
@@ -1446,68 +1627,78 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
       {/* CATEGORY 2: CARRIER REPRESENTATIVES */}
       {/* ==================================================================== */}
       {activeCategory === 'carrier_reps' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredReps.map((rep) => (
-            <div
-              key={rep.id}
-              className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-800 bg-cyan-50 px-2 py-0.5 rounded-full border border-cyan-200 inline-block">
-                      {rep.carrierName}
-                    </span>
-                    <h4 className="text-sm font-bold text-slate-900 font-['Montserrat',sans-serif] mt-1">
-                      {rep.name}
-                    </h4>
-                    <span className="text-xs text-slate-500 font-medium">
-                      {rep.typeOfRepresentative} {rep.company ? `(${rep.company})` : ''}
-                    </span>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+          {filteredReps.map((rep) => {
+            const assignedClaims = carrierRepClaimsMap[rep.id] || [];
+            return (
+              <div
+                key={rep.id}
+                className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-800 bg-cyan-50 px-2 py-0.5 rounded-full border border-cyan-200 inline-block">
+                        {rep.carrierName}
+                      </span>
+                      <h4 className="text-sm font-bold text-slate-900 font-['Montserrat',sans-serif] mt-1">
+                        {rep.name}
+                      </h4>
+                      <span className="text-xs text-slate-500 font-medium">
+                        {rep.typeOfRepresentative} {rep.company ? `(${rep.company})` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3.5 space-y-1.5 text-xs text-slate-600">
+                    {rep.email && (
+                      <div className="flex items-center gap-2">
+                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{rep.email}</span>
+                      </div>
+                    )}
+                    {rep.phone && (
+                      <div className="flex items-center gap-2">
+                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{rep.phone}</span>
+                      </div>
+                    )}
+                    {rep.notes && (
+                      <div className="mt-2 text-[11px] bg-slate-50 p-2 rounded-lg border border-slate-200/80 text-slate-600">
+                        {rep.notes}
+                      </div>
+                    )}
+                  </div>
+
+                  {renderAssignedClaimsDropdown(`rep_${rep.id}`, assignedClaims)}
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    <strong>{assignedClaims.length}</strong> claim{assignedClaims.length === 1 ? '' : 's'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(rep)}
+                      className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                      title="Edit Representative"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => promptDelete(rep, 'carrier_reps')}
+                      className="p-1.5 text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors"
+                      title="Delete Representative"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
-
-                <div className="mt-3.5 space-y-1.5 text-xs text-slate-600">
-                  {rep.email && (
-                    <div className="flex items-center gap-2">
-                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate">{rep.email}</span>
-                    </div>
-                  )}
-                  {rep.phone && (
-                    <div className="flex items-center gap-2">
-                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{rep.phone}</span>
-                    </div>
-                  )}
-                  {rep.notes && (
-                    <div className="mt-2 text-[11px] bg-slate-50 p-2 rounded-lg border border-slate-200/80 text-slate-600">
-                      {rep.notes}
-                    </div>
-                  )}
-                </div>
               </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openEditModal(rep)}
-                  className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
-                  title="Edit Representative"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => promptDelete(rep, 'carrier_reps')}
-                  className="p-1.5 text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors"
-                  title="Delete Representative"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -1515,68 +1706,78 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
       {/* CATEGORY 3: EXTERNAL ACTORS (APPRAISERS & UMPIRES) */}
       {/* ==================================================================== */}
       {activeCategory === 'external_actors' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredActors.map((actor) => (
-            <div
-              key={actor.id}
-              className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-purple-800 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200 inline-block">
-                      {actor.typeOfActor}
-                    </span>
-                    <h4 className="text-sm font-bold text-slate-900 font-['Montserrat',sans-serif] mt-1">
-                      {actor.name}
-                    </h4>
-                    {actor.company && (
-                      <span className="text-xs text-slate-500 font-medium">{actor.company}</span>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+          {filteredActors.map((actor) => {
+            const assignedClaims = externalActorClaimsMap[actor.id] || [];
+            return (
+              <div
+                key={actor.id}
+                className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs hover:border-slate-300 transition-all flex flex-col justify-between"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-purple-800 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200 inline-block">
+                        {actor.typeOfActor}
+                      </span>
+                      <h4 className="text-sm font-bold text-slate-900 font-['Montserrat',sans-serif] mt-1">
+                        {actor.name}
+                      </h4>
+                      {actor.company && (
+                        <span className="text-xs text-slate-500 font-medium">{actor.company}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3.5 space-y-1.5 text-xs text-slate-600">
+                    {actor.email && (
+                      <div className="flex items-center gap-2">
+                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="truncate">{actor.email}</span>
+                      </div>
+                    )}
+                    {actor.phone && (
+                      <div className="flex items-center gap-2">
+                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span>{actor.phone}</span>
+                      </div>
+                    )}
+                    {actor.generalAvailability && (
+                      <div className="mt-2 text-[11px] bg-slate-50 p-2 rounded-lg border border-slate-200/80 text-slate-700">
+                        <span className="font-semibold text-slate-800">Coverage:</span> {actor.generalAvailability}
+                      </div>
                     )}
                   </div>
+
+                  {renderAssignedClaimsDropdown(`ext_${actor.id}`, assignedClaims)}
                 </div>
 
-                <div className="mt-3.5 space-y-1.5 text-xs text-slate-600">
-                  {actor.email && (
-                    <div className="flex items-center gap-2">
-                      <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span className="truncate">{actor.email}</span>
-                    </div>
-                  )}
-                  {actor.phone && (
-                    <div className="flex items-center gap-2">
-                      <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      <span>{actor.phone}</span>
-                    </div>
-                  )}
-                  {actor.generalAvailability && (
-                    <div className="mt-2 text-[11px] bg-slate-50 p-2 rounded-lg border border-slate-200/80 text-slate-700">
-                      <span className="font-semibold text-slate-800">Coverage:</span> {actor.generalAvailability}
-                    </div>
-                  )}
+                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] text-slate-500 font-medium">
+                    <strong>{assignedClaims.length}</strong> claim{assignedClaims.length === 1 ? '' : 's'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(actor)}
+                      className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                      title="Edit Actor"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => promptDelete(actor, 'external_actors')}
+                      className="p-1.5 text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors"
+                      title="Delete Actor"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-end gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => openEditModal(actor)}
-                  className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
-                  title="Edit Actor"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => promptDelete(actor, 'external_actors')}
-                  className="p-1.5 text-rose-600 hover:text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-lg transition-colors"
-                  title="Delete Actor"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -1706,9 +1907,10 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
       {/* CATEGORY 6: INSURED CLIENTS */}
       {/* ==================================================================== */}
       {activeCategory === 'insureds' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
           {filteredInsureds.map((insured) => {
-            const count = insuredUsageMap[insured.id] || 0;
+            const assignedClaims = insuredClaimsMap[insured.id] || [];
+            const count = assignedClaims.length;
             return (
               <div
                 key={insured.id}
@@ -1745,6 +1947,8 @@ export function MasterCatalogsView({ claims, events, onDataRefresh }: MasterCata
                       </div>
                     )}
                   </div>
+
+                  {renderAssignedClaimsDropdown(`ins_${insured.id}`, assignedClaims, true)}
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">

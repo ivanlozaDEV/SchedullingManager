@@ -2958,6 +2958,7 @@ export function App() {
             claims={claims}
             events={events}
             onDataRefresh={loadData}
+            onSelectClaim={(claim) => setSelectedClaim(claim)}
           />
         )}
           </>
