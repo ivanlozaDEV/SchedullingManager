@@ -268,9 +268,13 @@ export const schedulingService = {
     }
 
     return (data || []).map((row) => {
-      const paParticipant = (row.participants || []).find((p: any) => 
+      const actorPaParticipants = (row.participants || []).filter((p: any) =>
         p.participant_type === 'public_adjuster' && (!p.role_type || p.role_type === 'actor')
       );
+      // Prefer the participant matching the event's explicitly assigned PA (not a support PA)
+      const paParticipant = (row.public_adjuster_id
+        ? actorPaParticipants.find((p: any) => p.public_adjuster_id === row.public_adjuster_id)
+        : undefined) || actorPaParticipants[0];
       const resolvedPaId = row.public_adjuster_id || paParticipant?.public_adjuster_id || row.claim?.public_adjuster_id || undefined;
       const resolvedPa = paParticipant?.public_adjuster ? {
         id: paParticipant.public_adjuster.id,

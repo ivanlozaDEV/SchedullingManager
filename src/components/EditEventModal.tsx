@@ -214,7 +214,11 @@ export function EditEventModal({
       setCustomNotifyList(customInformed);
       setShowAddCustomNotify(false);
     }
-  }, [isOpen, event, claim]);
+    // Only re-initialize when the modal opens or a different event is loaded.
+    // Depending on the whole `event`/`claim` objects would wipe the user's edits
+    // every time the app refreshes data in the background (realtime sync).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, event.id, claim.id]);
 
   if (!isOpen) return null;
 
@@ -1154,6 +1158,11 @@ export function EditEventModal({
             </div>
 
             <div className="flex items-center gap-2">
+              {error && (
+                <span className="text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 max-w-xs">
+                  {error}
+                </span>
+              )}
               <button
                 type="button"
                 onClick={onClose}

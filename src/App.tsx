@@ -1066,11 +1066,18 @@ export function App() {
                         </div>
                       ) : (
                         stageEvents.map((evt) => {
-                          const paParticipant = evt.participants?.find(p => p.participantType === 'public_adjuster');
+                          const paParticipant = (evt.publicAdjusterId
+                            ? evt.participants?.find(p => p.participantType === 'public_adjuster' && p.publicAdjusterId === evt.publicAdjusterId)
+                            : undefined)
+                            || evt.participants?.find(p => p.participantType === 'public_adjuster' && (!p.roleType || p.roleType === 'actor'))
+                            || evt.participants?.find(p => p.participantType === 'public_adjuster');
+                          const eventAssignedPa = (evt.publicAdjusterId ? pas.find(p => p.id === evt.publicAdjusterId) : undefined)
+                            || paParticipant?.publicAdjuster
+                            || evt.publicAdjuster;
                           const carrierParticipant = evt.participants?.find(p => p.participantType === 'carrier_representative');
                           const externalParticipant = evt.participants?.find(p => p.participantType === 'external_actor');
                           const adjusterPhone = carrierParticipant?.carrierRep?.phone;
-                          const paPhone = paParticipant?.publicAdjuster?.phone;
+                          const paPhone = eventAssignedPa?.phone;
                           const insuredPhone = evt.claim?.insured?.phone;
                           const sla = getEventSlaStatus(evt, slaConfig);
                           const messageText = generateInsuredMessage(evt);
@@ -1342,13 +1349,13 @@ export function App() {
                                       <span>Has Tarp</span>
                                     </span>
                                   )}
-                                  {paParticipant?.publicAdjuster ? (
+                                  {eventAssignedPa ? (
                                     <span className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full font-medium flex items-center gap-1.5 border border-slate-200">
                                       <span 
                                         className="w-2 h-2 rounded-full shrink-0" 
-                                        style={{ backgroundColor: paParticipant.publicAdjuster.colorCode }}
+                                        style={{ backgroundColor: eventAssignedPa.colorCode }}
                                       />
-                                      <span>PA: {paParticipant.publicAdjuster.name}</span>
+                                      <span>PA: {eventAssignedPa.name}</span>
                                     </span>
                                   ) : (
                                     <span className="text-[10px] bg-slate-100 text-slate-400 px-2 py-0.5 rounded-full font-medium">
